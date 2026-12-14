@@ -22,7 +22,11 @@ class DeepNeuralNetwork:
 
         for i in range(self.L):
             nodes = layers[i]
-            if not isinstance(nodes, int) or isinstance(nodes, bool) or nodes < 1:
+            if (
+                not isinstance(nodes, int)
+                or isinstance(nodes, bool)
+                or nodes < 1
+            ):
                 raise TypeError("layers must be a list of positive integers")
 
             prev_nodes = nx if i == 0 else layers[i - 1]
