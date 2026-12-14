@@ -1,43 +1,170 @@
 #!/usr/bin/env python3
+"""Module defining DeepNeuralNetwork for multiclass classification."""
 
+import os
+import pickle
 import matplotlib.pyplot as plt
 import numpy as np
 
-Deep = __import__('27-deep_neural_network').DeepNeuralNetwork
-one_hot_encode = __import__('24-one_hot_encode').one_hot_encode
-one_hot_decode = __import__('25-one_hot_decode').one_hot_decode
 
-lib= np.load('../data/MNIST.npz')
-X_train_3D = lib['X_train']
-Y_train = lib['Y_train']
-X_valid_3D = lib['X_valid']
-Y_valid = lib['Y_valid']
-X_train = X_train_3D.reshape((X_train_3D.shape[0], -1)).T
-X_valid = X_valid_3D.reshape((X_valid_3D.shape[0], -1)).T
-Y_train_one_hot = one_hot_encode(Y_train, 10)
-Y_valid_one_hot = one_hot_encode(Y_valid, 10)
+class DeepNeuralNetwork:
+    """Defines a deep neural network performing multiclass classification."""
 
-deep = Deep.load('27-saved.pkl')
-A_one_hot, cost = deep.train(X_train, Y_train_one_hot, iterations=100,
-                             step=10, graph=False)
-A = one_hot_decode(A_one_hot)
-accuracy = np.sum(Y_train == A) / Y_train.shape[0] * 100
-print("Train cost:", cost)
-print("Train accuracy: {}%".format(accuracy))
+    def __init__(self, nx, layers):
+        """Initialize the deep neural network."""
+        if not isinstance(nx, int) or isinstance(nx, bool):
+            raise TypeError("nx must be an integer")
+        if nx < 1:
+            raise ValueError("nx must be a positive integer")
+        if not isinstance(layers, list) or len(layers) == 0:
+            raise TypeError("layers must be a list of positive integers")
 
-A_one_hot, cost = deep.evaluate(X_valid, Y_valid_one_hot)
-A = one_hot_decode(A_one_hot)
-accuracy = np.sum(Y_valid == A) / Y_valid.shape[0] * 100
-print("Validation cost:", cost)
-print("Validation accuracy: {}%".format(accuracy))
+        self.__L = len(layers)
+        self.__cache = {}
+        self.__weights = {}
 
-deep.save('27-output')
+        for i in range(self.__L):
+            nodes = layers[i]
+            if (not isinstance(nodes, int) or isinstance(nodes, bool)
+                    or nodes < 1):
+                raise TypeError("layers must be a list of positive integers")
 
-fig = plt.figure(figsize=(10, 10))
-for i in range(100):
-    fig.add_subplot(10, 10, i + 1)
-    plt.imshow(X_valid_3D[i])
-    plt.title(A[i])
-    plt.axis('off')
-plt.tight_layout()
-plt.show()
+            prev_nodes = nx if i == 0 else layers[i - 1]
+            key_w = "W{}".format(i + 1)
+            key_b = "b{}".format(i + 1)
+
+            self.__weights[key_w] = (
+                np.random.randn(nodes, prev_nodes) * np.sqrt(2 / prev_nodes)
+            )
+            self.__weights[key_b] = np.zeros((nodes, 1))
+
+    @property
+    def L(self):
+        """Get the number of layers in the neural network."""
+        return self.__L
+
+    @property
+    def cache(self):
+        """Get the dictionary holding intermediary values."""
+        return self.__cache
+
+    @property
+    def weights(self):
+        """Get the dictionary holding weights and biases."""
+        return self.__weights
+
+    def forward_prop(self, X):
+        """Calculate the forward propagation of the neural network."""
+        self.__cache["A0"] = X
+
+        for i in range(self.__L):
+            w = self.__weights["W{}".format(i + 1)]
+            b = self.__weights["b{}".format(i + 1)]
+            a_prev = self.__cache["A{}".format(i)]
+            z = np.matmul(w, a_prev) + b
+
+            if i < self.__L - 1:
+                self.__cache["A{}".format(i + 1)] = 1 / (1 + np.exp(-z))
+            else:
+                z_shifted = z - np.max(z, axis=0, keepdims=True)
+                exp_z = np.exp(z_shifted)
+                self.__cache["A{}".format(i + 1)] = exp_z / np.sum(
+                    exp_z, axis=0, keepdims=True
+                )
+
+        last_key = "A{}".format(self.__L)
+        return self.__cache[last_key], self.__cache
+
+    def cost(self, Y, A):
+        """Calculate the cost of the model using multiclass cross-entropy."""
+        m = Y.shape[1]
+        cost = -(1 / m) * np.sum(Y * np.log(A))
+        return cost
+
+    def evaluate(self, X, Y):
+        """Evaluate the neural network's predictions."""
+        A, _ = self.forward_prop(X)
+        cost = self.cost(Y, A)
+        max_a = np.max(A, axis=0, keepdims=True)
+        prediction = np.where(A == max_a, 1, 0)
+        return prediction, cost
+
+    def gradient_descent(self, Y, cache, alpha=0.05):
+        """Calculate one pass of gradient descent on the neural network."""
+        m = Y.shape[1]
+        dz = cache["A{}".format(self.__L)] - Y
+
+        for i in range(self.__L, 0, -1):
+            a_prev = cache["A{}".format(i - 1)]
+            w_key = "W{}".format(i)
+            b_key = "b{}".format(i)
+            w = self.__weights[w_key]
+            b = self.__weights[b_key]
+
+            dw = (1 / m) * np.matmul(dz, a_prev.T)
+            db = (1 / m) * np.sum(dz, axis=1, keepdims=True)
+
+            if i > 1:
+                dz = np.matmul(w.T, dz) * (a_prev * (1 - a_prev))
+
+            self.__weights[w_key] = w - alpha * dw
+            self.__weights[b_key] = b - alpha * db
+
+    def train(self, X, Y, iterations=5000, alpha=0.05, verbose=True,
+              graph=True, step=100):
+        """Train the deep neural network."""
+        if not isinstance(iterations, int) or isinstance(iterations, bool):
+            raise TypeError("iterations must be an integer")
+        if iterations <= 0:
+            raise ValueError("iterations must be a positive integer")
+        if not isinstance(alpha, float):
+            raise TypeError("alpha must be a float")
+        if alpha <= 0:
+            raise ValueError("alpha must be positive")
+        if verbose or graph:
+            if not isinstance(step, int) or isinstance(step, bool):
+                raise TypeError("step must be an integer")
+            if step <= 0 or step > iterations:
+                raise ValueError("step must be positive and <= iterations")
+
+        x_points = []
+        y_points = []
+
+        for i in range(iterations + 1):
+            if i == 0:
+                A, cache = self.forward_prop(X)
+            else:
+                self.gradient_descent(Y, cache, alpha)
+                A, cache = self.forward_prop(X)
+
+            if i % step == 0 or i == iterations:
+                c = self.cost(Y, A)
+                if verbose:
+                    print("Cost after {} iterations: {}".format(i, c))
+                if graph:
+                    x_points.append(i)
+                    y_points.append(c)
+
+        if graph:
+            plt.plot(x_points, y_points, "b")
+            plt.xlabel("iteration")
+            plt.ylabel("cost")
+            plt.title("Training Cost")
+            plt.show()
+
+        return self.evaluate(X, Y)
+
+    def save(self, filename):
+        """Save the instance object to a file in pickle format."""
+        if not filename.endswith(".pkl"):
+            filename = "{}.pkl".format(filename)
+        with open(filename, "wb") as f:
+            pickle.dump(self, f)
+
+    @staticmethod
+    def load(filename):
+        """Load a pickled DeepNeuralNetwork object."""
+        if not os.path.exists(filename):
+            return None
+        with open(filename, "rb") as f:
+            return pickle.load(f)
